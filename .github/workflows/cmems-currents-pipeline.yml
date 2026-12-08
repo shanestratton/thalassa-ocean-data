@@ -2,9 +2,9 @@ name: CMEMS Currents - Trusted Release
 
 on:
     schedule:
-        # Twice an hour. GitHub starts scheduled runs late or drops them, so the
-        # freshness job decides whether a publish is due (about every 3 hours).
-        - cron: '20,50 * * * *'
+        # Staggered six-hour schedules produce a three-hour refresh with dual-slot headroom.
+        - cron: '20 */6 * * *'
+        - cron: '20 3,9,15,21 * * *'
     workflow_dispatch:
 
 permissions: {}
@@ -14,32 +14,8 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
-    freshness:
-        # Reads the two public discovery slots and says whether a publish is
-        # due. A manual start is always due and reads nothing. Any doubt, or a
-        # failure of this job, resolves to publishing.
-        if: github.ref == 'refs/heads/master'
-        runs-on: ubuntu-24.04
-        timeout-minutes: 5
-        permissions:
-            contents: read
-        outputs:
-            due: ${{ steps.guard.outputs.due }}
-        steps:
-            - name: Checkout guard
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-
-            - name: Decide whether a publish is due
-              id: guard
-              # Reads GITHUB_EVENT_NAME, which the runner sets: only a
-              # scheduled start consults the slots.
-              run: python3 scripts/freshness_guard.py --dataset currents
-
     generate:
-        needs: freshness
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && needs.freshness.outputs.due != 'false' }}
+        if: github.ref == 'refs/heads/master'
         runs-on: ubuntu-24.04
         timeout-minutes: 40
         permissions:
@@ -93,8 +69,8 @@ jobs:
                   compression-level: 0
 
     publish:
+        if: github.ref == 'refs/heads/master'
         needs: generate
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && needs.generate.result == 'success' }}
         runs-on: ubuntu-24.04
         timeout-minutes: 30
         permissions:
