@@ -22,11 +22,9 @@ its generation, step, and a digest-derived generation suffix.
 
 ## CI and trust separation
 
-`.github/workflows/cmems-currents-pipeline.yml` starts twice an hour. A freshness
-job (`scripts/freshness_guard.py`) reads the two public slots and publishes only
-once the newest slot's 12-hour window has 9 hours or less to run, so about every
-3 hours; other starts end without contacting Copernicus. GitHub delays and drops
-scheduled starts, and the 9-hour lead leaves many starts in reserve. The generation job has Copernicus credentials
+`.github/workflows/cmems-currents-pipeline.yml` runs every six hours. A 12-hour
+forecast cannot safely be refreshed only once per day; the six-hour interval
+also leaves room for a delayed run. The generation job has Copernicus credentials
 and read-only repository permission. Dependencies install from the shared
 Python 3.11.15 hash lock. Contract fixtures run first behind a dead-proxy
 network fence; the later credential-bearing producer step has network access
@@ -40,8 +38,7 @@ assets without clobbering to the deterministic UTC ISO-week shard, verifies
 remote sizes and SHA-256 hashes, and updates only the inactive dual v2 manifest
 slot. A first publication seeds both slots. Run-stable artifacts are retained for
 one day: rerun only the failed publisher inside that window, or rerun all jobs
-after it. Weekly capacity is bounded at 728 current assets (eight scheduled publishes a
-day at most), below the conservative
+after it. Weekly capacity is bounded at 364 current assets, below the conservative
 900-asset shard guard.
 
 ## Running the producer
