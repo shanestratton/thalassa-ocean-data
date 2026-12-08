@@ -201,7 +201,13 @@ class PublisherReleaseGateTests(unittest.TestCase):
                 self.assertGreaterEqual(source.count(run_stable), 2)
                 self.assertNotIn(f"{run_stable}-${{{{ github.run_attempt }}}}", source)
                 self.assertNotIn("3.11.11", source)
-                self.assertEqual(source.count("if: github.ref == 'refs/heads/master'"), 2)
+                if dataset == "mpa":
+                    self.assertEqual(source.count("if: github.ref == 'refs/heads/master'"), 2)
+                else:
+                    # freshness, generate and publish each check for master.
+                    self.assertEqual(source.count("github.ref == 'refs/heads/master'"), 3)
+                    self.assertIn("needs: freshness", generate)
+                    self.assertIn("needs.generate.result == 'success'", publish)
                 self.assertGreaterEqual(len(action_refs), 5)
                 self.assertEqual(len(action_refs), len(re.findall(r"(?m)^\s*uses:", source)))
                 self.assertTrue(all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in action_refs))
@@ -214,7 +220,7 @@ class PublisherReleaseGateTests(unittest.TestCase):
                 self.assertNotIn("pip install", publish)
                 self.assertNotIn("COPERNICUS_", publish)
                 self.assertLess(source.index("Run offline publisher"), source.index("Generate and validate immutable bundle"))
-        self.assertIn("cron: '20 */6 * * *'", workflow("currents"))
+        self.assertIn("cron: '20,50 * * * *'", workflow("currents"))
         for lock in (read("scripts/cmems-requirements.lock"), read("scripts/mpa-pipeline/requirements.txt")):
             pinned = re.findall(r"(?m)^[-A-Za-z0-9_.]+==[^\n]+", lock)
             self.assertIn("--python-version 3.11.15", lock)
@@ -224,7 +230,7 @@ class PublisherReleaseGateTests(unittest.TestCase):
 
     def test_waves_keep_one_exact_three_hour_margin_without_weakening_currents(self) -> None:
         # The app checks its half (cmemsGridTrust maxSourceAgeHours 15 for waves, 12 for currents).
-        self.assertIn("cron: '0 7,19 * * *'", workflow("waves"))
+        self.assertIn("cron: '37 * * * *'", workflow("waves"))
         self.assertIn('maximum_source_age = 15 if dataset_key == "waves" else 12', read("scripts/publisher_contract.py"))
         self.assertTrue(
             includes_all(
@@ -236,9 +242,9 @@ class PublisherReleaseGateTests(unittest.TestCase):
             includes_all(
                 read("scripts/cmems-waves-pipeline/README.md"),
                 [
-                    "Schedule: `07:00` and `19:00` UTC, exactly 12 hours apart",
+                    "publishes once the newest slot is within 6 hours",
                     "Maximum source age: 15 hours",
-                    "one exact three-hour native-cadence margin",
+                    "about every 9 hours",
                 ],
             )
         )
@@ -404,8 +410,17 @@ class PublisherReleaseGateTests(unittest.TestCase):
                 "test_workflows_have_exact_trust_boundary",
                 "test_schedule_interval_is_shorter_than_forecast_coverage",
                 "test_producers_cannot_publish_or_clobber_stable_assets",
-                "self.assertEqual(4 * 7 * 13, 364)",
-                "self.assertEqual(2 * 7 * 17, 238)",
+                "self.assertEqual(8 * 7 * 13, 728)",
+                "self.assertEqual(3 * 7 * 17, 357)",
+            ],
+            "test_freshness_guard.py": [
+                "test_both_slots_fresh_skips",
+                "test_both_expired_is_due",
+                "test_data_end_exactly_at_threshold_is_due",
+                "test_unreadable_slot_is_due",
+                "test_nonsense_times_are_due",
+                "test_manual_start_publishes_without_reading_slots",
+                "test_policies_match_publisher_contract",
             ],
             "test_mpa_transport.py": [
                 "test_valid_json_is_streamed_and_closed",
@@ -495,20 +510,21 @@ class PublisherReleaseGateTests(unittest.TestCase):
                   for path in sorted((REPO_ROOT / "scripts/publisher-tests").glob("test_*.py"))}
         # Original 68 stay pinned, plus held-atmosphere and three bounded-SSH workflow gates.
         self.assertEqual(sum(n for name, n in counts.items()
-                             if name not in {'test_ssh_grid.py', 'test_atmos.py', 'test_atmos_admission.py', 'test_atmos_first_source.py', 'test_atmos_longitude.py', 'test_atmos_replica.py'}), 68 + 1 + 3)
+                             if name not in {'test_freshness_guard.py', 'test_ssh_grid.py', 'test_atmos.py', 'test_atmos_admission.py', 'test_atmos_first_source.py', 'test_atmos_longitude.py', 'test_atmos_replica.py'}), 68 + 1 + 3)
         self.assertEqual(counts['test_ssh_grid.py'], 15)
+        self.assertEqual(counts['test_freshness_guard.py'], 16)
         self.assertEqual(counts['test_atmos.py'], 15)
         self.assertEqual(counts['test_atmos_admission.py'], 4)
         self.assertEqual(counts['test_atmos_first_source.py'], 11)
         self.assertEqual(counts['test_atmos_longitude.py'], 3)
         self.assertEqual(counts['test_atmos_replica.py'], 6)
-        self.assertEqual(sum(counts.values()), 68 + 1 + 3 + 15 + 15 + 4 + 11 + 3 + 6)
+        self.assertEqual(sum(counts.values()), 68 + 1 + 3 + 15 + 15 + 4 + 11 + 3 + 6 + 16)
 
     def test_pipeline_readmes_keep_their_science_claims(self) -> None:
         self.assertTrue(
             includes_all(
                 read("scripts/cmems-currents-pipeline/README.md"),
-                ["exactly 13 hourly snapshots", "deterministic UTC ISO-week shard", "364 current assets"],
+                ["exactly 13 hourly snapshots", "deterministic UTC ISO-week shard", "728 current assets"],
             )
         )
         self.assertTrue(
@@ -516,8 +532,8 @@ class PublisherReleaseGateTests(unittest.TestCase):
                 read("scripts/cmems-waves-pipeline/README.md"),
                 [
                     "17 snapshots at three-hour cadence",
-                    "12-hour publish interval plus",
-                    "one exact three-hour native-cadence margin",
+                    "publishes once the newest slot is within 6 hours",
+                    "about every 9 hours",
                     "fail closed after that 15-hour boundary",
                     "height-weighted circular mean",
                 ],
@@ -549,10 +565,12 @@ class PublisherReleaseGateTests(unittest.TestCase):
             with self.subTest(dataset=dataset):
                 self.assertIn(product, read(f"scripts/cmems-{dataset}-pipeline/pipeline.py"))
         for dataset, cron in (
-            ("currents", "- cron: '20 */6 * * *'"),
-            ("currents", "- cron: '20 3,9,15,21 * * *'"),
-            ("sst", "- cron: '17 3,15 * * *'"),
-            ("chl", "- cron: '47 4,16 * * *'"),
+            ("currents", "- cron: '20,50 * * * *'"),
+            ("waves", "- cron: '37 * * * *'"),
+            ("sst", "- cron: '17 */2 * * *'"),
+            ("chl", "- cron: '47 1-23/2 * * *'"),
+            ("seaice", "- cron: '7 1-23/2 * * *'"),
+            ("mld", "- cron: '27 */2 * * *'"),
         ):
             self.assertIn(cron, workflow(dataset))
         # The retired Mapbox tileset publisher left no credential, endpoint or

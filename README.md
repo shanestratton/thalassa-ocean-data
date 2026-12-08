@@ -27,16 +27,20 @@ private repository.
 
 ## How publishing works
 
-| Workflow                      | Schedule (UTC)                      | Release tag             |
-| ----------------------------- | ----------------------------------- | ----------------------- |
-| `cmems-currents-pipeline.yml` | every 3 hours (two staggered crons) | `cmems-currents-latest` |
-| `cmems-waves-pipeline.yml`    | 07:00 and 19:00                     | `cmems-waves-latest`    |
-| `cmems-sst-pipeline.yml`      | 03:17 and 15:17                     | `cmems-sst-latest`      |
-| `cmems-chl-pipeline.yml`      | 04:47 and 16:47                     | `cmems-chl-latest`      |
-| `cmems-seaice-pipeline.yml`   | 16:30                               | `cmems-seaice-latest`   |
-| `cmems-mld-pipeline.yml`      | 17:00                               | `cmems-mld-latest`      |
-| `mpa-pipeline.yml`            | Mondays 17:00                       | `mpa-aus-latest`        |
+| Workflow                      | Starts (UTC)                | Publishes (freshness guard)      | Release tag             |
+| ----------------------------- | --------------------------- | -------------------------------- | ----------------------- |
+| `cmems-currents-pipeline.yml` | every hour at :20 and :50   | about every 3 hours              | `cmems-currents-latest` |
+| `cmems-waves-pipeline.yml`    | every hour at :37           | about every 9 hours              | `cmems-waves-latest`    |
+| `cmems-sst-pipeline.yml`      | even hours at :17           | each new UTC day, then 12 h on   | `cmems-sst-latest`      |
+| `cmems-chl-pipeline.yml`      | odd hours at :47            | each new UTC day, then 12 h on   | `cmems-chl-latest`      |
+| `cmems-seaice-pipeline.yml`   | odd hours at :07            | each new UTC day                 | `cmems-seaice-latest`   |
+| `cmems-mld-pipeline.yml`      | even hours at :27           | each new UTC day                 | `cmems-mld-latest`      |
+| `mpa-pipeline.yml`            | Mondays 17:00               | every start                      | `mpa-aus-latest`        |
 
+- GitHub starts scheduled runs late and sometimes not at all, so the CMEMS workflows start often. A
+  read-only **freshness** job (`scripts/freshness_guard.py`) reads the two public manifest slots and ends
+  the run early when a publish is not yet due. A manual start always publishes. If the slots cannot be
+  read, it publishes.
 - A **generate** job has the Copernicus login and read-only access. It runs the offline tests first, behind
   a dead network proxy, then builds and validates a bundle. It cannot publish.
 - A separate **publish** job has no Copernicus login and installs nothing. It uploads the immutable files

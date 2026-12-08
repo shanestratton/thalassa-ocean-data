@@ -11,12 +11,14 @@ the sealed bundle before exposing its manifest.
 - Variables: `VHM0` in metres and `VMDR` in degrees with their exact expected
   CF standard names
 - Window: 17 snapshots at three-hour cadence (`T+0` through `T+48`)
-- Schedule: `07:00` and `19:00` UTC, exactly 12 hours apart
-- Maximum source age: 15 hours, comprising the 12-hour publish interval plus
-  one exact three-hour native-cadence margin
+- Schedule: starts hourly at minute 37; a freshness job
+  (`scripts/freshness_guard.py`) publishes once the newest slot is within 6 hours
+  of its 15-hour age limit, so about every 9 hours, and otherwise ends the run
+  without contacting Copernicus
+- Maximum source age: 15 hours
 
 The publisher and client both fail closed after that 15-hour boundary. The
-margin prevents a routine outage while the next twice-daily run is processing;
+six-hour lead leaves several hourly starts for GitHub to drop or delay;
 it does not extend forecast coverage or permit a stale dataset whose 48-hour
 window no longer covers the current time.
 
