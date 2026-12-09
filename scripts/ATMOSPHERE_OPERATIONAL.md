@@ -64,7 +64,12 @@ space. Each full GFS/IFS uses exactly 174/82 reads and 29/41 frames respectively
 An initial/manual catch-up can straddle UTC days; quota planning must not call
 the cron count a universal rolling-day bound. Seven small authenticated control
 metadata reads per successful cohort are separate from provider traffic, each
-at most 64 KiB, with no retries or cross-origin redirects.
+at most 64 KiB, with no retries or cross-origin redirects. One exception: the
+artifact list can lag the run's own just-finished marker upload, so when the
+acknowledgement read returns an empty list it is read again every 5 seconds
+for at most 60 seconds (at most 12 extra reads). Any row is judged at once by
+the unchanged checks; a failed read is never retried; still empty after the
+wait fails exactly as before.
 
 ## Unchanged science and publication
 

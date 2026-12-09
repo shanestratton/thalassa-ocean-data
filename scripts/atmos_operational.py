@@ -12,6 +12,7 @@ import os
 import re
 import signal
 import sys
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,10 @@ API_BYTES = 64 * 1024
 API_SECONDS = 20
 MAX_QUEUE_SECONDS = 90 * 60
 PRODUCTION_PROOF = 'b5b022a9b8baf962e4fe9d469ba1650fb650d511cba233d10aece81e92ebdbce'
+# The artifact list can lag this run's own just-finished marker upload. Only an
+# EMPTY answer is read again; any row is judged at once by the strict checks.
+ACK_WAIT_SECONDS = 60
+ACK_POLL_SECONDS = 5
 
 
 def cycle_at(dataset, clock):
@@ -145,10 +150,16 @@ def prepare(identity, env, evidence, read=api):
     return marker
 
 
-def acknowledged(identity, env, read=api):
+def acknowledged(identity, env, read=api, sleep=time.sleep, clock=time.monotonic):
     marker_id = env.get('ATTEMPT_ARTIFACT_ID', '')
     _require(marker_id.isdigit() and int(marker_id) > 0, 'durable attempt upload not acknowledged')
+    deadline = clock() + ACK_WAIT_SECONDS
     value = attempt_inventory(identity, env, read)
+    for _ in range(ACK_WAIT_SECONDS // ACK_POLL_SECONDS):
+        if value['total_count'] != 0 or value['artifacts'] != [] or clock() >= deadline:
+            break
+        sleep(ACK_POLL_SECONDS)
+        value = attempt_inventory(identity, env, read)
     _require(value['total_count'] == 1 and len(value['artifacts']) == 1,
              'durable attempt inventory changed or is ambiguous')
     row = value['artifacts'][0]

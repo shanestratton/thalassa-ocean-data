@@ -48,6 +48,14 @@ def marker():
             'workflow_run': {'id': 123, 'head_sha': SHA, 'head_branch': 'master'}}
 
 
+class FakeClock:
+    """Monotonic clock that only advances when the code under test sleeps."""
+
+    def __init__(self): self.now, self.sleeps = 1000.0, []
+    def __call__(self): return self.now
+    def sleep(self, seconds): self.sleeps.append(seconds); self.now += seconds
+
+
 class CycleTests(unittest.TestCase):
     def test_gfs_four_hour_boundary_and_previous_day_are_exact(self):
         self.assertEqual(op.cycle_at('gfs-atmos', NOW).isoformat(), '2026-10-17T06:00:00+00:00')
@@ -235,8 +243,66 @@ class DurableAttemptTests(unittest.TestCase):
         for record in ({'total_count': 0, 'artifacts': []}, {'total_count': 2, 'artifacts': [marker(), marker()]},
                        {'total_count': 1, 'artifacts': [{**marker(), 'workflow_run': {'id': 123, 'head_sha': 'c' * 40, 'head_branch': 'master'}}]},
                        {'total_count': 1, 'artifacts': [{**marker(), 'workflow_run': {'id': 123, 'head_sha': SHA, 'head_branch': 'other'}}]}):
+            clock = FakeClock()
             with self.assertRaises(ContractError):
-                op.acknowledged(identity(), {**environment(), 'ATTEMPT_ARTIFACT_ID': '456'}, lambda *args: record)
+                op.acknowledged(identity(), {**environment(), 'ATTEMPT_ARTIFACT_ID': '456'}, lambda *args: record,
+                                clock.sleep, clock)
+
+
+class AcknowledgementWaitTests(unittest.TestCase):
+    """The artifact list can lag this run's own upload; only an empty answer is read again."""
+
+    def acknowledge(self, answers):
+        clock, reads = FakeClock(), []
+        def read(*args):
+            reads.append(args)
+            answer = answers[min(len(reads), len(answers)) - 1]
+            if isinstance(answer, BaseException): raise answer
+            return copy.deepcopy(answer)
+        try:
+            return op.acknowledged(identity(), {**environment(), 'ATTEMPT_ARTIFACT_ID': '456'}, read,
+                                   clock.sleep, clock)
+        finally:
+            self.reads, self.sleeps = len(reads), clock.sleeps
+
+    def test_empty_then_own_marker_acknowledges_after_bounded_wait(self):
+        empty, found = {'total_count': 0, 'artifacts': []}, {'total_count': 1, 'artifacts': [marker()]}
+        result = self.acknowledge([empty, empty, found])
+        self.assertEqual(result['artifactId'], 456)
+        self.assertEqual(self.reads, 3); self.assertEqual(self.sleeps, [op.ACK_POLL_SECONDS] * 2)
+
+    def test_empty_for_whole_wait_refuses_with_unchanged_message_and_bounded_reads(self):
+        with self.assertRaisesRegex(ContractError, '^durable attempt inventory changed or is ambiguous$'):
+            self.acknowledge([{'total_count': 0, 'artifacts': []}])
+        self.assertEqual(self.reads, 1 + op.ACK_WAIT_SECONDS // op.ACK_POLL_SECONDS)
+        self.assertLessEqual(sum(self.sleeps), op.ACK_WAIT_SECONDS)
+        self.assertLessEqual(op.ACK_WAIT_SECONDS, 60)
+
+    def test_duplicate_or_later_failure_refuses_at_once_without_waiting_or_retry(self):
+        with self.assertRaisesRegex(ContractError, 'changed or is ambiguous'):
+            self.acknowledge([{'total_count': 2, 'artifacts': [marker(), marker()]}])
+        self.assertEqual((self.reads, self.sleeps), (1, []))
+        with self.assertRaisesRegex(ContractError, 'changed or is ambiguous'):
+            self.acknowledge([{'total_count': 0, 'artifacts': []}, {'total_count': 2, 'artifacts': [marker(), marker()]}])
+        self.assertEqual(self.reads, 2)
+        with self.assertRaises(OSError):
+            self.acknowledge([{'total_count': 0, 'artifacts': []}, OSError('metadata unavailable')])
+        self.assertEqual(self.reads, 2)
+
+    def test_one_foreign_row_refuses_at_once_without_waiting(self):
+        for key, value in [('id', 457), ('expired', True),
+                           ('workflow_run', {'id': 124, 'head_sha': SHA, 'head_branch': 'master'}),
+                           ('workflow_run', {'id': 123, 'head_sha': 'c' * 40, 'head_branch': 'master'}),
+                           ('workflow_run', {'id': 123, 'head_sha': SHA, 'head_branch': 'other'})]:
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(ContractError, 'does not belong to this exact cycle/run/source'):
+                    self.acknowledge([{'total_count': 1, 'artifacts': [{**marker(), key: value}]}])
+                self.assertEqual((self.reads, self.sleeps), (1, []))
+
+    def test_first_good_answer_is_exactly_one_read(self):
+        result = self.acknowledge([{'total_count': 1, 'artifacts': [marker()]}])
+        self.assertEqual(result, {'artifactId': 456, 'name': identity()['attemptName'], 'digest': 'sha256:' + 'b' * 64})
+        self.assertEqual((self.reads, self.sleeps), (1, []))
 
 
 class WorkflowTests(unittest.TestCase):

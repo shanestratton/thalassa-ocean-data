@@ -123,7 +123,7 @@ jobs:
               assert extra_result.wasSuccessful() and not extra_result.skipped
               report['newProductionCases']=extra_result.testsRun
               operational=unittest.TestLoader().discover('scripts/atmos-operational-tests',pattern='test_*.py')
-              assert operational.countTestCases()==36
+              assert operational.countTestCases()==41
               operational_result=unittest.TextTestRunner(verbosity=2).run(operational)
               assert operational_result.wasSuccessful() and not operational_result.skipped
               report['operationalCases']=operational_result.testsRun
